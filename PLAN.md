@@ -105,3 +105,9 @@ Local plugin discovery is a directory named after the plugin id under that root,
 
 - "Open terminal here" depends on a Terminal plugin hook that may not exist. Verify before phase 4; drop it if the only route is synthesising a command.
 - Whether the list needs a virtualised scroller depends on how large a listing realistically gets. The list is scrolled rather than paged, capped at 20 000 entries, and built in one pass: measured 2026-11-21 in this container, 1 000 entries render in 0.3 s, 5 000 in 1.6 s and 20 000 in 7.8 s. Under a couple of thousand entries nothing is noticeable; the cap is a backstop, not a performance target.
+
+## The editor's theme follows the theme variables
+
+The editor is CodeMirror, and CodeMirror ships a base theme painted for a light page: white text fields, grey gradient buttons, dark text. Only the editor's own surfaces were themed at first, which left the search panel unreadable on a dark background — the controls inside a panel are separate elements from the panel.
+
+Every colour in `src/browser/editor.ts` now comes from the theme's variables (`--pi-bg`, `--pi-surface`, `--pi-border`, `--pi-text`, `--pi-accent`, `--pi-dim`), so a theme change carries through to the search fields, the buttons and the checkboxes, and to the placeholder and close button, without another pass over this file. The rule to keep: when adding an editor surface, check what CodeMirror draws inside it, not just the container.
