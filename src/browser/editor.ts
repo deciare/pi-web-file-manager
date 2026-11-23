@@ -106,7 +106,48 @@ const editorTheme = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--pi-accent) 25%, transparent)",
     outline: "none",
   },
-  ".cm-panels": { backgroundColor: "var(--pi-surface)", color: "var(--pi-text)" },
+  ".cm-panels": {
+    backgroundColor: "var(--pi-surface)",
+    color: "var(--pi-text)",
+    borderTop: "1px solid var(--pi-border)",
+  },
+  /* CodeMirror's base theme paints the search fields and buttons for a light
+   * page: white boxes with grey gradients and dark text, which is unreadable on
+   * this surface. Everything here comes from the theme's own variables, so the
+   * panel follows a theme change like the rest of the plugin. */
+  ".cm-panel.cm-search": { padding: "6px 8px", fontSize: "12px" },
+  ".cm-panel.cm-search label": { color: "var(--pi-text)" },
+  ".cm-panel.cm-search input.cm-textfield": {
+    backgroundColor: "var(--pi-bg)",
+    backgroundImage: "none",
+    border: "1px solid var(--pi-border)",
+    borderRadius: "4px",
+    color: "var(--pi-text)",
+    padding: "2px 6px",
+  },
+  ".cm-panel.cm-search input.cm-textfield:focus": {
+    borderColor: "var(--pi-accent)",
+    outline: "none",
+  },
+  ".cm-panel.cm-search input.cm-textfield::placeholder": { color: "var(--pi-dim)" },
+  ".cm-panel.cm-search input[type=checkbox]": { accentColor: "var(--pi-accent)" },
+  ".cm-panel.cm-search button.cm-button": {
+    backgroundColor: "var(--pi-surface-hover, var(--pi-surface))",
+    backgroundImage: "none",
+    border: "1px solid var(--pi-border)",
+    borderRadius: "4px",
+    color: "var(--pi-text)",
+    padding: "2px 8px",
+  },
+  ".cm-panel.cm-search button.cm-button:hover": {
+    backgroundColor: "color-mix(in srgb, var(--pi-accent) 18%, var(--pi-surface))",
+  },
+  ".cm-panel.cm-search button[name=close]": {
+    color: "var(--pi-text-secondary, var(--pi-text))",
+    backgroundColor: "transparent",
+    backgroundImage: "none",
+    border: "0",
+  },
   ".cm-searchMatch": { backgroundColor: "color-mix(in srgb, var(--pi-warning) 30%, transparent)" },
   ".cm-searchMatch.cm-searchMatch-selected": {
     backgroundColor: "color-mix(in srgb, var(--pi-warning) 55%, transparent)",
