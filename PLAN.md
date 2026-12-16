@@ -37,7 +37,7 @@ A no-workspace **application panel**, so it is available with or without a proje
 - Deep-linkable: the current directory and selected file live in the panel's query namespace, so a path can be bookmarked or shared.
 - Refresh is explicit rather than watched, so the panel never redraws under the user's cursor: a refresh control re-lists the current directory, and an open file whose mtime no longer matches disk offers to reload it.
 - The list scrolls; it does not page. A directory is returned whole, subject to a protocol-level entry cap, and a truncated response says so rather than silently hiding entries.
-- The panel remembers the directory open in each *session* for the life of the page: switching session and coming back restores it, and a reload starts at the workspace root again.
+- The panel remembers, per *session*, the directory open and the file open in it, for the life of the page: switching session, or switching to another tab and back, restores both — unsaved edits and caret position included — and a reload starts at the workspace root with nothing open. The memory lives at module scope because the host destroys the panel element whenever another tab is selected. A file stays retained until it is closed, discarded, or the session moves to another directory; nothing is written to disk that the user did not save, so a page reload still asks before dropping edits.
 
 ## Transfer and size policy
 

@@ -13,7 +13,7 @@ import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import {
   drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers,
 } from "@codemirror/view";
@@ -174,8 +174,10 @@ const highlightStyle = HighlightStyle.define([
  *
  * `path` and `wrap` are inputs; the document itself is owned by CodeMirror and
  * reported out through `fm-change`, so a re-render of the panel never reaches
- * into the text. Setting `revision` replaces the document — that is how a
- * reload from disk discards what was typed without losing the position.
+ * into the text. Setting `text` to a different string replaces the document —
+ * that is how a reload from disk discards what was typed. `cursor` is a
+ * caret offset handed in when a fresh editor takes over a document that was
+ * already being edited somewhere else in the panel's memory.
  */
 export class FileEditor extends LitElement {
   static override styles = css`
@@ -188,12 +190,14 @@ export class FileEditor extends LitElement {
     wrap: { type: Boolean },
     text: { type: String },
     editable: { type: Boolean },
+    cursor: { type: Number },
   };
 
   declare path: string;
   declare wrap: boolean;
   declare text: string;
   declare editable: boolean;
+  declare cursor: number;
 
   #view: EditorView | undefined;
   #language = new Compartment();
@@ -208,6 +212,7 @@ export class FileEditor extends LitElement {
     this.wrap = true;
     this.text = "";
     this.editable = true;
+    this.cursor = 0;
   }
 
   override firstUpdated(): void {
@@ -217,6 +222,7 @@ export class FileEditor extends LitElement {
     this.#loaded = this.text;
     const state = EditorState.create({
       doc: this.#loaded,
+      selection: EditorSelection.cursor(Math.max(0, Math.min(this.cursor, this.#loaded.length))),
       extensions: [
         lineNumbers(),
         history(),
@@ -263,11 +269,20 @@ export class FileEditor extends LitElement {
       this.#loaded = this.text;
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: this.text } });
     }
+    if (changed.has("cursor") && view.state.selection.main.head !== this.cursor) {
+      const at = Math.max(0, Math.min(this.cursor, view.state.doc.length));
+      view.dispatch({ selection: EditorSelection.cursor(at) });
+    }
   }
 
   /** What is in the document right now, typed or loaded. */
   get documentText(): string {
     return this.#view?.state.doc.toString() ?? this.#loaded;
+  }
+
+  /** Where the caret is, as a document offset. */
+  get cursorOffset(): number {
+    return this.#view?.state.selection.main.head ?? 0;
   }
 
   focusEditor(): void {

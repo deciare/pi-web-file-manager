@@ -21,10 +21,11 @@ import {
  * switcher — every path is reachable, so a list of shortcuts would only be a
  * second, worse address bar.
  *
- * Which directory was open is remembered per session in this page's memory
- * only. That memory lives at module scope rather than on the element, because
- * the host destroys this panel when another tab is selected: keeping it on the
- * instance lost the directory every time Terminal was opened.
+ * Which directory was open, and which file is still open in it, is remembered
+ * per session in this page's memory only. That memory lives at module scope
+ * rather than on the element, because the host destroys this panel whenever
+ * another tab is selected: keeping it on the instance lost the directory and
+ * the open file every time Terminal was opened.
  */
 
 export const PANEL_TAG = "pi-web-file-manager-panel";
@@ -40,6 +41,27 @@ export function defineFileManagerPanel(): void {
 
 /** Per-session directory, for the lifetime of this page. Not persisted. */
 const rememberedDirectories = new Map<string, string>();
+
+/**
+ * Per-session open file, for the lifetime of this page. Not persisted.
+ *
+ * A listing can be fetched again; unsaved text cannot. Tabbing away destroys
+ * the element and with it the editor, so the file, its text, its baseline for
+ * "changed" and the caret are kept here and handed to the next panel instance
+ * for the same session. Nothing is written to disk that the user did not save —
+ * a page reload still asks before dropping edits.
+ */
+interface RetainedView {
+  /** The listing the file was opened in; the view only fits back into that one. */
+  readonly directory: string;
+  readonly preview: Preview;
+  readonly savedText: string | undefined;
+  /** What the editor held, which may be ahead of `preview.text`. */
+  readonly draft: string | undefined;
+  /** Caret offset, so a long file comes back where it was being read. */
+  readonly cursor: number | undefined;
+}
+const retainedViews = new Map<string, RetainedView>();
 
 const HIDDEN_PREFERENCE_KEY = "pi-web.file-manager.show-hidden";
 const WRAP_PREFERENCE_KEY = "pi-web.file-manager.wrap";
@@ -266,6 +288,8 @@ export class FileManagerPanel extends LitElement {
   #savedText: string | undefined;
   /** What to do once the user agrees to lose their edits. */
   #pendingNavigation: (() => void) | undefined;
+  /** Caret offset from a retained view, applied once the editor exists again. */
+  #restoredCursor: number | undefined;
   #uploading: {
     readonly name: string;
     readonly received: number;
@@ -315,6 +339,9 @@ export class FileManagerPanel extends LitElement {
   }
 
   override disconnectedCallback(): void {
+    // Before anything is torn down: the host removes this panel when another
+    // tab is selected, and the editor's text leaves with it unless it is kept.
+    this.#retain();
     window.removeEventListener("beforeunload", this.#onBeforeUnload);
     document.removeEventListener("keydown", this.#onDocumentKeyDown, true);
     document.removeEventListener("pointerdown", this.#onDocumentPointerDown, true);
@@ -398,9 +425,14 @@ export class FileManagerPanel extends LitElement {
       this.#workspaceId = workspace.id;
       this.#workspaceRoot = workspace.path;
       this.#key = `workspace:${workspace.id}`;
-      await this.#openDirectory(workspace.path, false);
+      // The target honours a remembered directory, so a panel returning from
+      // another tab lands where the user left it rather than at the workspace.
+      await this.#openDirectory(this.#targetFor(this.#key, snapshot), false);
     } else {
-      await this.#openDirectory("~", false);
+      // No selection at all still has a machine-wide identity, so the panel
+      // keeps its directory and open file across tab switches here too.
+      this.#key = keyFor(this.#context, undefined);
+      await this.#openDirectory(this.#targetFor(this.#key, undefined), false);
     }
     this.#ensureSubscription();
   }
@@ -437,11 +469,28 @@ export class FileManagerPanel extends LitElement {
     if (this.#directory !== undefined && this.#key !== undefined) {
       rememberedDirectories.set(this.#key, this.#directory);
     }
-    this.#key = key;
-    this.#workspaceId = snapshot.selectedWorkspace?.id ?? "";
-    this.#workspaceRoot = this.#context?.workspace?.path ?? snapshot.selectedWorkspace?.path ?? snapshot.selectedSession?.cwd;
-    void this.#openFor(key, snapshot);
-    if (target === this.#directory) this.requestUpdate();
+    // Store the outgoing session's open file under its own key before the key
+    // changes, so switching sessions and coming back finds it again.
+    this.#retain();
+    const switchTo = (): void => {
+      this.#key = key;
+      this.#workspaceId = snapshot.selectedWorkspace?.id ?? "";
+      this.#workspaceRoot = this.#context?.workspace?.path ?? snapshot.selectedWorkspace?.path ?? snapshot.selectedSession?.cwd;
+      if (target === this.#directory) {
+        // The new session opens in the directory already on screen, so there
+        // is nothing to fetch: only the file shown for it changes.
+        this.#preview = undefined;
+        this.#savedText = undefined;
+        this.#dirty = false;
+        this.#restoredCursor = undefined;
+        this.#restore();
+        this.requestUpdate();
+        return;
+      }
+      void this.#openFor(key, snapshot);
+    };
+    if (target === this.#directory && this.#dirty) this.#askDiscard(switchTo);
+    else switchTo();
   }
 
   /** The directory a session or workspace should open at. */
@@ -459,6 +508,53 @@ export class FileManagerPanel extends LitElement {
     await this.#openDirectory(target, false);
   }
 
+  /** Store what this session has open, for the panel the host may destroy. */
+  #retain(captured?: string): void {
+    const key = this.#key;
+    if (key === undefined) return;
+    const preview = this.#preview;
+    if (preview === undefined || this.#directory === undefined) {
+      retainedViews.delete(key);
+      return;
+    }
+    const editor = this.#editor();
+    retainedViews.set(key, {
+      directory: this.#directory,
+      preview,
+      savedText: this.#savedText,
+      draft: captured ?? editor?.documentText ?? preview.text,
+      cursor: editor?.cursorOffset,
+    });
+  }
+
+  /** Put this session's retained file back on screen, if it belongs to this directory. */
+  #restore(): void {
+    const key = this.#key;
+    const directory = this.#directory;
+    if (key === undefined || directory === undefined) return;
+    const view = retainedViews.get(key);
+    if (view === undefined) return;
+    if (view.directory !== directory) {
+      // The session has moved on to another listing; its old file is not shown there.
+      retainedViews.delete(key);
+      return;
+    }
+    const base = view.preview;
+    // A resource URL is the peer's to make: ask the live client for the one
+    // this panel instance can use rather than reviving the old element's.
+    const url = base.previewUrl === undefined ? undefined : this.#client?.downloadUrl(base.entry.path);
+    this.#preview = {
+      ...base,
+      ...(url === undefined ? {} : { previewUrl: url }),
+      ...(view.draft === undefined ? {} : { text: view.draft }),
+    };
+    this.#savedText = view.savedText;
+    // Derived rather than stored: a retained flag and a retained draft can
+    // disagree, and the draft is the one the user would see.
+    this.#dirty = view.savedText !== undefined && view.draft !== undefined && view.draft !== view.savedText;
+    this.#restoredCursor = view.cursor;
+  }
+
   async #openDirectory(path: string, remember = true, confirm = true): Promise<void> {
     if (confirm && this.#dirty) {
       this.#askDiscard(() => void this.#openDirectory(path, remember, false));
@@ -474,6 +570,7 @@ export class FileManagerPanel extends LitElement {
     this.#preview = undefined;
     this.#savedText = undefined;
     this.#dirty = false;
+    this.#restoredCursor = undefined;
     this.requestUpdate();
 
     const result = await client.list(path, controller.signal);
@@ -493,6 +590,8 @@ export class FileManagerPanel extends LitElement {
     // while the selection was settling is not somewhere they chose to be, and
     // recording it would overwrite the directory they actually left behind.
     if (remember && this.#key !== undefined) rememberedDirectories.set(this.#key, result.data.path);
+    // The listing this session left behind may have had a file open in it.
+    this.#restore();
     this.requestUpdate();
   }
 
@@ -512,6 +611,7 @@ export class FileManagerPanel extends LitElement {
       return;
     }
     this.#preview = { entry };
+    this.#restoredCursor = undefined;
     this.requestUpdate();
 
     const info = await client.stat(entry.path);
@@ -600,6 +700,9 @@ export class FileManagerPanel extends LitElement {
     this.#preview = undefined;
     this.#savedText = undefined;
     this.#dirty = false;
+    this.#restoredCursor = undefined;
+    // Closing is deliberate: there is nothing for a later panel to bring back.
+    if (this.#key !== undefined) retainedViews.delete(this.#key);
     this.requestUpdate();
   }
 
@@ -778,10 +881,15 @@ export class FileManagerPanel extends LitElement {
   #onEditorChange(): void {
     const editor = this.#editor();
     if (editor === undefined || this.#savedText === undefined) return;
-    const dirty = editor.documentText !== this.#savedText;
-    if (dirty === this.#dirty) return;
+    const text = editor.documentText;
+    const dirty = text !== this.#savedText;
+    const changed = dirty !== this.#dirty;
     this.#dirty = dirty;
-    this.requestUpdate();
+    // Every keystroke updates the retained draft, so the session's memory is
+    // current even if the element is removed without anything to tidy up.
+    // `text` is already in hand: documentText copies the whole document.
+    this.#retain(text);
+    if (changed) this.requestUpdate();
   }
 
   async #save(force = false): Promise<void> {
@@ -805,9 +913,10 @@ export class FileManagerPanel extends LitElement {
     this.#dirty = false;
     this.#dialog = undefined;
     const entry = { ...preview.entry, size: result.data.size, mtimeMs: result.data.mtimeMs };
-    this.#preview = { ...preview, entry, mtimeMs: result.data.mtimeMs };
+    this.#preview = { ...preview, entry, text, mtimeMs: result.data.mtimeMs };
     this.#entries = this.#entries.map((item) => (item.path === entry.path ? entry : item));
     this.#setStatus(`Saved ${entry.name}`);
+    this.#retain();
     this.requestUpdate();
     this.#restoreFocus();
     // "Save" in the discard dialog means "save, then do what I asked for".
@@ -833,6 +942,7 @@ export class FileManagerPanel extends LitElement {
     this.#savedText = text;
     this.#dirty = false;
     this.#dialog = undefined;
+    this.#retain();
     this.requestUpdate();
     this.#restoreFocus();
   }
@@ -850,6 +960,9 @@ export class FileManagerPanel extends LitElement {
     this.#dialog = undefined;
     this.#dirty = false;
     this.#savedText = undefined;
+    // Discarded means discarded: a retained copy would bring the edits back on
+    // the next tab switch.
+    if (this.#key !== undefined) retainedViews.delete(this.#key);
     this.requestUpdate();
     next?.();
   }
@@ -1588,6 +1701,7 @@ export class FileManagerPanel extends LitElement {
             .path=${preview.entry.path}
             .text=${preview.text}
             .wrap=${this.#wrap}
+            .cursor=${this.#restoredCursor ?? 0}
             @fm-change=${() => this.#onEditorChange()}
             @fm-save=${() => void this.#save()}
           ></fm-editor>
