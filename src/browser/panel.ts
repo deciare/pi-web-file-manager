@@ -427,12 +427,12 @@ export class FileManagerPanel extends LitElement {
       this.#key = `workspace:${workspace.id}`;
       // The target honours a remembered directory, so a panel returning from
       // another tab lands where the user left it rather than at the workspace.
-      await this.#openDirectory(this.#targetFor(this.#key, snapshot), false);
+      await this.#openDirectory(this.#targetFor(this.#key, snapshot), false, true, true);
     } else {
       // No selection at all still has a machine-wide identity, so the panel
       // keeps its directory and open file across tab switches here too.
       this.#key = keyFor(this.#context, undefined);
-      await this.#openDirectory(this.#targetFor(this.#key, undefined), false);
+      await this.#openDirectory(this.#targetFor(this.#key, undefined), false, true, true);
     }
     this.#ensureSubscription();
   }
@@ -505,7 +505,7 @@ export class FileManagerPanel extends LitElement {
     // Re-opening the directory already on screen would only cost a request and
     // a redraw, and the selection can arrive in more than one step.
     if (target === this.#directory) return;
-    await this.#openDirectory(target, false);
+    await this.#openDirectory(target, false, true, true);
   }
 
   /** Store what this session has open, for the panel the host may destroy. */
@@ -555,13 +555,20 @@ export class FileManagerPanel extends LitElement {
     this.#restoredCursor = view.cursor;
   }
 
-  async #openDirectory(path: string, remember = true, confirm = true): Promise<void> {
+  /**
+   * List a directory. `keepView` says whether the session's retained open file
+   * may come back afterwards: a panel being rebuilt or refreshing the same
+   * listing wants it, a user navigating away does not — the file is closed by
+   * the move, not reopened by the listing that follows.
+   */
+  async #openDirectory(path: string, remember = true, confirm = true, keepView = false): Promise<void> {
     if (confirm && this.#dirty) {
-      this.#askDiscard(() => void this.#openDirectory(path, remember, false));
+      this.#askDiscard(() => void this.#openDirectory(path, remember, false, keepView));
       return;
     }
     const client = this.#client;
     if (client === undefined) return;
+    if (!keepView && this.#key !== undefined) retainedViews.delete(this.#key);
     this.#controller?.abort();
     const controller = new AbortController();
     this.#controller = controller;
@@ -591,12 +598,33 @@ export class FileManagerPanel extends LitElement {
     // recording it would overwrite the directory they actually left behind.
     if (remember && this.#key !== undefined) rememberedDirectories.set(this.#key, result.data.path);
     // The listing this session left behind may have had a file open in it.
-    this.#restore();
+    if (keepView) this.#restore();
     this.requestUpdate();
   }
 
   async #refresh(): Promise<void> {
-    if (this.#directory !== undefined) await this.#openDirectory(this.#directory);
+    if (this.#directory === undefined) return;
+    // Re-listing drops the fields on screen while the request is in flight;
+    // the file open now is kept here so the same listing brings it back.
+    this.#retain();
+    await this.#openDirectory(this.#directory, true, true, true);
+  }
+
+  /**
+   * Go to a directory because the user asked to. A path that is already the
+   * listed one only closes the open file: re-listing the same contents would
+   * change nothing visible except a flicker, and would leave the file on screen.
+   */
+  #goToDirectory(path: string, confirm = true): void {
+    if (path === this.#directory) {
+      if (confirm && this.#dirty) {
+        this.#askDiscard(() => this.#clearPreview());
+        return;
+      }
+      this.#clearPreview();
+      return;
+    }
+    void this.#openDirectory(path, true, confirm);
   }
 
   async #openEntry(entry: FileEntry, confirm = true): Promise<void> {
@@ -744,7 +772,43 @@ export class FileManagerPanel extends LitElement {
       this.requestUpdate();
       return;
     }
-    void this.#openDirectory(resolveAddress(draft, this.#directory));
+    void this.#openAddress(draft);
+  }
+
+  /**
+   * Follow what was typed into the address bar. A path to a file opens the
+   * file — the address bar shows file paths in full-height view, so typing or
+   * pasting one has to mean the same thing as clicking that row. Anything else
+   * is a directory to list, and the listing reports it if there is no such path.
+   */
+  async #openAddress(input: string, confirm = true): Promise<void> {
+    const client = this.#client;
+    if (client === undefined) return;
+    const resolved = resolveAddress(input, this.#directory);
+    const info = await client.stat(resolved);
+    const entry = info.ok ? info.data.entry : undefined;
+    if (entry === undefined) {
+      await this.#openDirectory(resolved, true, confirm);
+      return;
+    }
+    if (entry.kind === "directory" || entry.linkKind === "directory") {
+      if (entry.path === this.#directory && this.#preview === undefined) return;
+      if (confirm && this.#dirty) {
+        this.#askDiscard(() => void this.#openAddress(input, false));
+        return;
+      }
+      this.#goToDirectory(entry.path, false);
+      return;
+    }
+    // Already looking at this file: nothing to reopen, and nothing to lose.
+    if (this.#preview?.entry.path === entry.path) return;
+    if (confirm && this.#dirty) {
+      this.#askDiscard(() => void this.#openAddress(input, false));
+      return;
+    }
+    const parent = parentPath(entry.path);
+    if (parent !== this.#directory) await this.#openDirectory(parent, true, false);
+    await this.#openEntry(entry, false);
   }
 
   #cancelEditing(): void {
@@ -1288,7 +1352,7 @@ export class FileManagerPanel extends LitElement {
           // The last segment is the directory already shown, so it is the
           // natural target for editing rather than navigating to itself.
           if (index === all.length - 1) this.#startEditingPath();
-          else void this.#openDirectory(segment.path);
+          else this.#goToDirectory(segment.path);
         }}
       >${segment.name}</button>
     `);
@@ -1633,7 +1697,7 @@ export class FileManagerPanel extends LitElement {
       <main class=${this.#preview === undefined ? "alone" : this.#fullHeight ? "full" : "split"}>
         <div class="list ui-file-list" role="listbox" aria-label="Directory listing">
           ${atRoot ? "" : html`
-            <button type="button" class="ui-button ui-file-row" title="Parent directory" @click=${() => void this.#openDirectory(this.#parent ?? "/")}>
+            <button type="button" class="ui-button ui-file-row" title="Parent directory" @click=${() => this.#goToDirectory(this.#parent ?? "/")}>
               <span class="ui-file-leading leading" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"></path><path d="M4 9h10a6 6 0 0 1 6 6v4"></path></svg>
               </span>
