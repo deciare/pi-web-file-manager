@@ -13,7 +13,7 @@ import { dockerFile } from "@codemirror/legacy-modes/mode/dockerfile";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import {
   drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers,
 } from "@codemirror/view";
@@ -106,7 +106,48 @@ const editorTheme = EditorView.theme({
     backgroundColor: "color-mix(in srgb, var(--pi-accent) 25%, transparent)",
     outline: "none",
   },
-  ".cm-panels": { backgroundColor: "var(--pi-surface)", color: "var(--pi-text)" },
+  ".cm-panels": {
+    backgroundColor: "var(--pi-surface)",
+    color: "var(--pi-text)",
+    borderTop: "1px solid var(--pi-border)",
+  },
+  /* CodeMirror's base theme paints the search fields and buttons for a light
+   * page: white boxes with grey gradients and dark text, which is unreadable on
+   * this surface. Everything here comes from the theme's own variables, so the
+   * panel follows a theme change like the rest of the plugin. */
+  ".cm-panel.cm-search": { padding: "6px 8px", fontSize: "12px" },
+  ".cm-panel.cm-search label": { color: "var(--pi-text)" },
+  ".cm-panel.cm-search input.cm-textfield": {
+    backgroundColor: "var(--pi-bg)",
+    backgroundImage: "none",
+    border: "1px solid var(--pi-border)",
+    borderRadius: "4px",
+    color: "var(--pi-text)",
+    padding: "2px 6px",
+  },
+  ".cm-panel.cm-search input.cm-textfield:focus": {
+    borderColor: "var(--pi-accent)",
+    outline: "none",
+  },
+  ".cm-panel.cm-search input.cm-textfield::placeholder": { color: "var(--pi-dim)" },
+  ".cm-panel.cm-search input[type=checkbox]": { accentColor: "var(--pi-accent)" },
+  ".cm-panel.cm-search button.cm-button": {
+    backgroundColor: "var(--pi-surface-hover, var(--pi-surface))",
+    backgroundImage: "none",
+    border: "1px solid var(--pi-border)",
+    borderRadius: "4px",
+    color: "var(--pi-text)",
+    padding: "2px 8px",
+  },
+  ".cm-panel.cm-search button.cm-button:hover": {
+    backgroundColor: "color-mix(in srgb, var(--pi-accent) 18%, var(--pi-surface))",
+  },
+  ".cm-panel.cm-search button[name=close]": {
+    color: "var(--pi-text-secondary, var(--pi-text))",
+    backgroundColor: "transparent",
+    backgroundImage: "none",
+    border: "0",
+  },
   ".cm-searchMatch": { backgroundColor: "color-mix(in srgb, var(--pi-warning) 30%, transparent)" },
   ".cm-searchMatch.cm-searchMatch-selected": {
     backgroundColor: "color-mix(in srgb, var(--pi-warning) 55%, transparent)",
@@ -133,8 +174,10 @@ const highlightStyle = HighlightStyle.define([
  *
  * `path` and `wrap` are inputs; the document itself is owned by CodeMirror and
  * reported out through `fm-change`, so a re-render of the panel never reaches
- * into the text. Setting `revision` replaces the document — that is how a
- * reload from disk discards what was typed without losing the position.
+ * into the text. Setting `text` to a different string replaces the document —
+ * that is how a reload from disk discards what was typed. `cursor` is a
+ * caret offset handed in when a fresh editor takes over a document that was
+ * already being edited somewhere else in the panel's memory.
  */
 export class FileEditor extends LitElement {
   static override styles = css`
@@ -147,12 +190,14 @@ export class FileEditor extends LitElement {
     wrap: { type: Boolean },
     text: { type: String },
     editable: { type: Boolean },
+    cursor: { type: Number },
   };
 
   declare path: string;
   declare wrap: boolean;
   declare text: string;
   declare editable: boolean;
+  declare cursor: number;
 
   #view: EditorView | undefined;
   #language = new Compartment();
@@ -167,6 +212,7 @@ export class FileEditor extends LitElement {
     this.wrap = true;
     this.text = "";
     this.editable = true;
+    this.cursor = 0;
   }
 
   override firstUpdated(): void {
@@ -176,6 +222,7 @@ export class FileEditor extends LitElement {
     this.#loaded = this.text;
     const state = EditorState.create({
       doc: this.#loaded,
+      selection: EditorSelection.cursor(Math.max(0, Math.min(this.cursor, this.#loaded.length))),
       extensions: [
         lineNumbers(),
         history(),
@@ -222,11 +269,20 @@ export class FileEditor extends LitElement {
       this.#loaded = this.text;
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: this.text } });
     }
+    if (changed.has("cursor") && view.state.selection.main.head !== this.cursor) {
+      const at = Math.max(0, Math.min(this.cursor, view.state.doc.length));
+      view.dispatch({ selection: EditorSelection.cursor(at) });
+    }
   }
 
   /** What is in the document right now, typed or loaded. */
   get documentText(): string {
     return this.#view?.state.doc.toString() ?? this.#loaded;
+  }
+
+  /** Where the caret is, as a document offset. */
+  get cursorOffset(): number {
+    return this.#view?.state.selection.main.head ?? 0;
   }
 
   focusEditor(): void {

@@ -37,7 +37,7 @@ A no-workspace **application panel**, so it is available with or without a proje
 - Deep-linkable: the current directory and selected file live in the panel's query namespace, so a path can be bookmarked or shared.
 - Refresh is explicit rather than watched, so the panel never redraws under the user's cursor: a refresh control re-lists the current directory, and an open file whose mtime no longer matches disk offers to reload it.
 - The list scrolls; it does not page. A directory is returned whole, subject to a protocol-level entry cap, and a truncated response says so rather than silently hiding entries.
-- The panel remembers the directory open in each *session* for the life of the page: switching session and coming back restores it, and a reload starts at the workspace root again.
+- The panel remembers, per *session*, the directory open and the file open in it, for the life of the page: switching session, or switching to another tab and back, restores both — unsaved edits and caret position included — and a reload starts at the workspace root with nothing open. The memory lives at module scope because the host destroys the panel element whenever another tab is selected. A file stays retained until it is closed, discarded, or the session moves to another directory; nothing is written to disk that the user did not save, so a page reload still asks before dropping edits.
 
 ## Transfer and size policy
 
@@ -105,3 +105,9 @@ Local plugin discovery is a directory named after the plugin id under that root,
 
 - "Open terminal here" depends on a Terminal plugin hook that may not exist. Verify before phase 4; drop it if the only route is synthesising a command.
 - Whether the list needs a virtualised scroller depends on how large a listing realistically gets. The list is scrolled rather than paged, capped at 20 000 entries, and built in one pass: measured 2026-11-21 in this container, 1 000 entries render in 0.3 s, 5 000 in 1.6 s and 20 000 in 7.8 s. Under a couple of thousand entries nothing is noticeable; the cap is a backstop, not a performance target.
+
+## The editor's theme follows the theme variables
+
+The editor is CodeMirror, and CodeMirror ships a base theme painted for a light page: white text fields, grey gradient buttons, dark text. Only the editor's own surfaces were themed at first, which left the search panel unreadable on a dark background — the controls inside a panel are separate elements from the panel.
+
+Every colour in `src/browser/editor.ts` now comes from the theme's variables (`--pi-bg`, `--pi-surface`, `--pi-border`, `--pi-text`, `--pi-accent`, `--pi-dim`), so a theme change carries through to the search fields, the buttons and the checkboxes, and to the placeholder and close button, without another pass over this file. The rule to keep: when adding an editor surface, check what CodeMirror draws inside it, not just the container.

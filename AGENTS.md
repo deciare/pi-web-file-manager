@@ -78,7 +78,7 @@ Operation names are lowercase and dotted (`read.text`, `delete.plan`, `save.text
 
 **Colours and type come from theme custom properties** (`--pi-*`), never literals.
 
-**State that must survive a tab switch lives at module scope.** The host destroys the panel element when another tab is selected, so an instance field would forget it. The per-session directory memory is the example, and it is written *only* by user navigation: automatic opens pass a flag rather than recording.
+**State that must survive a tab switch lives at module scope.** The host destroys the panel element when another tab is selected, so an instance field would forget it. Two things live there: the per-session directory, written *only* by user navigation (automatic opens pass a flag rather than recording), and the per-session open file — preview, saved baseline, draft text and caret — which `#retain()` stores at disconnect and on every editor change and `#restore()` hands to the next panel for the same session once its listing arrives. A retained view is dropped when the file is closed, edits are discarded, or the session opens a different directory; it is memory only, never a write to disk.
 
 **Prompt on the way through, not after.** Unsaved edits guard navigation and page unload; a save over a changed file offers cancel, reload, save anyway; a batch upload asks once with the collisions listed. Dialogs restore focus when they close, because a closed dialog takes the keyboard with it.
 
